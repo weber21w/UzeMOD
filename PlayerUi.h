@@ -5,11 +5,12 @@
 #ifndef UZEMOD_PLAYER_UI_H
 #define UZEMOD_PLAYER_UI_H
 
+#include "player_common/title_scroll.h"
 #define SONG_TITLE_CHARS 20
-#define SONG_TITLE_VISIBLE_CHARS 18
-#define SONG_TITLE_HOLD_START 120
-#define SONG_TITLE_SCROLL_RATE 8
-#define SONG_TITLE_GAP 3
+#define SONG_TITLE_VISIBLE_CHARS PLAYER_TITLE_COLUMNS
+#define SONG_TITLE_HOLD_START PLAYER_TITLE_HOLD
+#define SONG_TITLE_SCROLL_RATE PLAYER_TITLE_RATE
+#define SONG_TITLE_GAP PLAYER_TITLE_GAP
 #define VIZ_BARS 8
 #define VIZ_TILE_COLUMNS 4
 #define VIZ_TOTAL_TILES 8
@@ -49,15 +50,8 @@ static void CacheSongTitle(void){
 }
 
 static void UpdateSongTitleScroll(void){
-	if(song_title_len <= SONG_TITLE_VISIBLE_CHARS) return;
-	if(song_title_scroll == 0 && song_title_hold){
-		song_title_hold--;
-		return;
-	}
-	if(++song_title_tick < SONG_TITLE_SCROLL_RATE) return;
-	song_title_tick = 0;
-	if(++song_title_scroll >= song_title_len + SONG_TITLE_GAP)
-		ResetSongTitleScroll();
+    PlayerTitleAdvance(song_title_len, SONG_TITLE_VISIBLE_CHARS,
+                       &song_title_scroll, &song_title_hold, &song_title_tick);
 }
 
 static void PrintSongTitle(u8 x, u8 y, u8 len){

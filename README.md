@@ -35,7 +35,7 @@ Configure saved Wi-Fi, account and TLS settings with UNTool. Choose **Open → N
 
 Search matches filenames, titles, instrument hints and curated metadata. Examples: `dream`, `tag:small`, `name:dreamoff`, `author:alice`. Unknown authors are not inferred from instrument text. Oversized files are rejected before download. Canceling before overwrite preserves the current song; canceling a partial download reloads the SD/bundled fallback.
 
-The link temporarily switches from the saved 9600 baud to 115200 and restores 9600 before playback. Build with `make -C default NETWORK_BAUD=9600` to retain the default baud throughout.
+The link temporarily switches from the saved 9600 baud to 115200 and restores 9600 before playback. Build with `make -C default PLAYER_NETWORK_BAUD=9600` to retain the default baud throughout.
 
 ## Validation
 
@@ -50,3 +50,19 @@ See [Wiki.md](Wiki.md) for player details and the UNFS service design. [Uzebox f
 Thanks to danboid for testing and feedback:
 
 [![Watch the demo](https://img.youtube.com/vi/CSrFbTvUJGQ/0.jpg)](https://youtu.be/CSrFbTvUJGQ)
+
+## Shared networking
+
+Open the SD browser and press **R** to browse the player’s UNFS music mount.
+Use UNTool to configure the saved Wi-Fi/account/TLS connection. Search includes
+filenames, embedded GD3 metadata and curated server descriptions; for example,
+`author:alice` or `game:demo`. Transfers pause audio and validate packet and file
+checksums. Cancelling a partial download reloads the bundled fallback.
+
+`make -C default PLAYER_NETWORK=0` omits networking and its UART buffers.
+The default uses 115200 baud temporarily; `PLAYER_NETWORK_BAUD=9600` keeps the
+saved baud. Build flags, the PCM backend, GD3 decoding, title scrolling and the
+network browser are maintained together in [player_common](player_common/README.md).
+Every repository includes its own copy and builds with the unmodified upstream
+kernel. Deploy only the padded `.uze`; packrom appends its bundled data using
+`dependency=`. No separate runtime data file is required.

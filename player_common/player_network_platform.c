@@ -1,4 +1,4 @@
-/* UzeMOD's saved Uzenet connection adapter. Networking runs with audio silent. */
+/* SPDX-License-Identifier: GPL-3.0-or-later; saved Uzenet UART adapter. */
 #include <avr/io.h>
 #include <uzebox.h>
 #include "uzenet_boot_client.h"
@@ -11,5 +11,5 @@ void UzenetPlatformUartReopen(uint32_t baud){
     InitUartRxBuffer();InitUartTxBuffer();UCSR0B=_BV(RXEN0)|_BV(TXEN0);
 }
 void UzenetPlatformUartFlushRx(void){InitUartRxBuffer();while(UCSR0A&_BV(RXC0)){volatile uint8_t ignored=UDR0;(void)ignored;}}
-extern void UzeMODNetworkBootWaitFrame(void);
-void UzenetPlatformWaitFrame(void){UzeMODNetworkBootWaitFrame();}
+extern void PlayerNetworkWaitFrame(void);
+void UzenetPlatformWaitFrame(void){PlayerNetworkWaitFrame();}

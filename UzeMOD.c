@@ -1,6 +1,11 @@
 #include "UzeMOD.h"
 #include "PlayerUi.h"
-#include "NetworkUi.h"
+#include "player_config.h"
+#include "player_common/player_network_adapter.h"
+#if !PLAYER_NETWORK
+static struct {u32 size;u8 loaded;} player_network_result;
+static void PlayerBrowseNetwork(void){}
+#endif
 
 
 static void RecalculateWaveform(Oscillator_t *oscillator){
@@ -546,8 +551,8 @@ static void PrintModTooLarge(u32 needed){
 
 u8 PlayMOD(u8 reload){
 	u32 mod_file_size;
-	if(network_loaded){
-		mod_file_size=network_file_size;
+	if(player_network_result.loaded){
+		mod_file_size=player_network_result.size;
 		ptime_min=ptime_sec=ptime_frame=0;
 		cony=1;
 		goto HEADER_READY;
@@ -588,7 +593,7 @@ u8 PlayMOD(u8 reload){
 		}
 		UMPrintChar(3,cony,'[');
 		UMPrintRam(4,cony++,(char *)as8);
-		goto INIT_FAIL;		
+		goto INIT_FAIL;
 	}
 
 	if(!reload){
@@ -689,7 +694,7 @@ HEADER_READY:
 	PrintInt(26, cony, total_sectors, 0);
 	UMPrintChar(23, cony, '/');
 	UMPrint(3, cony, PSTR("Loading sector"));
-	for(u16 i=3; !network_loaded && i<total_sectors; i++){//load remaining sectors into SPI RAM
+	for(u16 i=3; !player_network_result.loaded && i<total_sectors; i++){//load remaining sectors into SPI RAM
 		PrintInt(22, cony, i+1, 0);
 		if(i & 2) UMPrintChar(19, cony, '.');
 		if(i & 4) UMPrintChar(18, cony, '.');
@@ -767,7 +772,7 @@ HEADER_READY:
 	return 0;
 
 INIT_FAIL:
-	network_loaded=0;
+	player_network_result.loaded=0;
 	song_title_len = 0;
 	song_title[0] = 0;
 	ResetVisualizer();
@@ -868,7 +873,7 @@ static void InputDeviceHandler(){
 		Wait200ns();
 	JOYPAD_OUT_PORT&=~(_BV(JOYPAD_LATCH_PIN));//unlatch controllers
 
-	for(i=0; i<16; i++){//read button states from the shift registers 
+	for(i=0; i<16; i++){//read button states from the shift registers
 		joypad1_status_lo >>= 1;
 		joypad2_status_lo >>= 1;
 
@@ -878,7 +883,7 @@ static void InputDeviceHandler(){
 			joypad1_status_lo |= (1<<15);
 		if((JOYPAD_IN_PORT&(1<<JOYPAD_DATA2_PIN)) == 0)
 			joypad2_status_lo |= (1<<15);
-		
+
 		JOYPAD_OUT_PORT |= _BV(JOYPAD_CLOCK_PIN);
 		for(uint8_t j=0;j<33+1;j++)//32 seems to glitch?
 			Wait200ns();
@@ -886,7 +891,7 @@ static void InputDeviceHandler(){
 
 	if(joypad1_status_lo == (BTN_START+BTN_SELECT+BTN_Y+BTN_B) || joypad2_status_lo == (BTN_START+BTN_SELECT+BTN_Y+BTN_B))
 		SoftReset();
-	
+
 	for(i=0; i<8+1; i++)//wait 1.6us, any less and it glitches
 		Wait200ns();
 
@@ -1387,6 +1392,12 @@ static void FileSelectWindow(){
 	while(1){
 		WaitVsync(1);
 		UpdateCursor(SCREEN_TILES_V*TILE_HEIGHT);
+#if PLAYER_NETWORK
+        if((pad & BTN_SR) && !(oldpad & BTN_SR)){
+            PlayerBrowseNetwork();
+            goto FILE_SELECT_END;
+        }
+#endif
 		u8 line = sprites[0].y/8;
 		u8 click = 0;
 		if(lastclick < 20)
@@ -1415,9 +1426,12 @@ static void FileSelectWindow(){
 				}
 			}
 		}else if(layer == 1){//SD load
-            network_loaded=0;
+            player_network_result.loaded=0;
 			u8 *as8 = (u8 *)accum_span;
 			DrawWindow(4,2,22,SCREEN_TILES_V-3,PSTR("Select File"),PSTR("Cancel"),NULL);//was -6
+#if PLAYER_NETWORK
+            PlayerTextFlash(19,2,PSTR("R:NET"));
+#endif
 			u8 fline = 0;
 			if(line < 4)
 				fline = (foff)?foff+1:0;
@@ -1523,12 +1537,7 @@ static void FileSelectWindow(){
 				}
 			}
 		}else{//network load
-            if(NetworkBrowser())PlayMOD(0);
-            else if(network_image_dirty){
-                // An interrupted download may have overwritten the old MOD.
-                SpiRamCopyStringNoBuffer(0,detected_ram-64UL,32);
-                if(SpiRamReadU8(0,0))PlayMOD(0);
-            }
+            PlayerBrowseNetwork();
             goto FILE_SELECT_END;
 		}
 	}
@@ -1539,3 +1548,9 @@ FILE_SELECT_END:
 		sprites[0].y = 18;
 	WaitVsync(1);
 }
+
+#if PLAYER_NETWORK
+static void PlayerPrepareNetwork(void){}
+static u8 PlayerStartNetworkFile(u32 size){(void)size; return PlayMOD(0) == 0;}
+static void PlayerRestoreBundledFile(void){SpiRamWriteStringEntryFlash(0,PSTR(PLAYER_ROM_PATH)); PlayMOD(0);}
+#endif

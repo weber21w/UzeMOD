@@ -35,3 +35,7 @@ data/tiles - Copy.png
 data/tiles-old.png
 data/tiles1.inc
 data/*.raw
+
+/default/.player-build-config*
+
+/default/*.pack.properties*
