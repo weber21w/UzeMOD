@@ -1,4 +1,6 @@
 #include "UzeMOD.h"
+#include "PlayerUi.h"
+#include "NetworkUi.h"
 
 
 static void RecalculateWaveform(Oscillator_t *oscillator){
@@ -344,6 +346,8 @@ static void ProcessMOD(){
 
 
 static void RestartMOD(){
+	ResetSongTitleScroll();
+	ResetVisualizer();
 	mp.row = mp.order	= 0;
 	mp.maxtick		= mp.speed = 6;
 	mp.audiospeed		= DEFAULT_AUDIO_SPEED;
@@ -366,11 +370,14 @@ static void RenderMOD(){
 	if(!(play_state & PS_DRAWN)){
 		ClearVram();
 		DrawMap(5,0,buttons_map);
-		PrintSongTitle((CONT_BAR_X/8),(CONT_BAR_Y/8)+2,20);
+		MapVisualizer();
+		PrintSongTitle((CONT_BAR_X/8),(CONT_BAR_Y/8)+2,SONG_TITLE_VISIBLE_CHARS);
 		play_state |= PS_DRAWN;
 	}
 	if((play_state & PS_PAUSE) || !(play_state & PS_PLAYING)){
 		SilenceBuffer();
+		UpdatePlayerDisplay(0, 0);
+		SetRenderingParameters(33, 24);
 		return;
 	}
 	SetRenderingParameters(33, 1);
@@ -513,6 +520,7 @@ static void RenderMOD(){
 		to_do -= span_len;
 		mp.audiotick -= span_len;
 	}
+	UpdatePlayerDisplay((u8 *)buf - mix_buf, 1);
 	UMPrint(PTIME_X,PTIME_Y,PSTR("  :  :  "));
 	//spi_seeks = 0;
 	PrintByte(PTIME_X+8,PTIME_Y,ptime_frame<<1,1);
@@ -525,7 +533,25 @@ static void RenderMOD(){
 }
 
 
+static void PrintModTooLarge(u32 needed){
+	u32 available = detected_ram - 512UL;
+	UMPrint(3, cony++, PSTR("ERROR: MOD too large"));
+	UMPrint(3, cony, PSTR("Needs:"));
+	PrintLong(11, cony++, needed);
+	UMPrint(3, cony, PSTR("Max:"));
+	PrintLong(11, cony++, available);
+	SetRenderingParameters(33, (cony+1)*TILE_HEIGHT);
+}
+
+
 u8 PlayMOD(u8 reload){
+	u32 mod_file_size;
+	if(network_loaded){
+		mod_file_size=network_file_size;
+		ptime_min=ptime_sec=ptime_frame=0;
+		cony=1;
+		goto HEADER_READY;
+	}
 	u8 *as8 = (u8 *)accum_span;
 	if(!reload)
 		ptime_min = ptime_sec = ptime_frame = 0;
@@ -535,15 +561,18 @@ u8 PlayMOD(u8 reload){
 	SpiRamReadInto(0,0,as8,32);//get file to open(GUI places the selection at 0)
 	//SpiRamCopyStringNoBuffer(detected_ram-64, 0, 64);//save the filename, in case we later cancel in GUI
 
-	FRESULT res;
-	
-	for(u8 i=0; i<3; i++){
-		res =	pf_open((char *)as8);
-		if(!res){
-			pf_lseek(0);
-			break;
-		}
-		WaitVsync(30);
+	// The bundled song starts after the padded 60 KiB program and UZE header.
+	u32 file_offset = strcmp_P((char *)as8, PSTR("/UZEMOD.UZE")) == 0 ? 61952UL : 0;
+	FRESULT res = pf_open((char *)as8);
+	mod_file_size = fs.fsize;
+	if(!res && file_offset >= mod_file_size) res = FR_DISK_ERR;
+	if(!res){
+		mod_file_size -= file_offset;
+		res = pf_lseek(file_offset);
+	}
+	if(!res){
+		u32 saved_name = detected_ram - 64UL;
+		SpiRamWriteFrom(saved_name >> 16, (u16)saved_name, as8, 32);
 	}
 	if(res){
 		UMPrint(3,cony++,PSTR("ERROR: File not found"));
@@ -569,13 +598,14 @@ u8 PlayMOD(u8 reload){
 //	SetRenderingParameters(33, cony*TILE_HEIGHT);
 	WORD br;
 	for(u8 i=0; i<3; i++){//load header
-		pf_read(as8,512,&br);
+		res = pf_read(as8,512,&br);
 		while(rcv_spi() != 0xFF);//wait for MISO idle
-		if(br != 512){
+		if(res || br != 512){
 			PrintByte(30,cony,br,1);
 			UMPrint(3, cony++, PSTR("ERROR: header read failed"));
 			goto INIT_FAIL;
 		}
+
 		u32 base = MOD_BASE + (u32)i * 512UL;
 		SpiRamWriteFrom((u8)(base>>16), (u16)(base&0xffff0), as8, br);
 		if(dirty_sectors)//for reloads
@@ -584,6 +614,7 @@ u8 PlayMOD(u8 reload){
 	if(reload && !dirty_sectors)//done, file GUI only corrupted the first bytes of SPI RAM...
 		return 0;
 
+HEADER_READY:
 	SpiRamSeqReadStart((u8)((MOD_BASE + 1080UL) >> 16), (u16)((MOD_BASE + 1080UL) & 0xFFFF));
 	u8 sig0 = SpiRamSeqReadU8();
 	u8 sig1 = SpiRamSeqReadU8();
@@ -602,6 +633,7 @@ u8 PlayMOD(u8 reload){
 		goto INIT_FAIL;
 	}
 
+	CacheSongTitle();
 	memset(&mp, 0, sizeof(mp));
 	mp.orders = SpiRamReadU8((MOD_BASE + 950UL) >> 16, (MOD_BASE + 950UL) & 0xFFFF);//get order count
 	mp.maxpattern = 0;
@@ -620,6 +652,7 @@ u8 PlayMOD(u8 reload){
 
 	u32 first_sample_offset = MOD_BASE + 1084UL + (64U * 4UL * MOD_CHANNELS * mp.maxpattern);
 	u32 sample_data_last_byte = first_sample_offset;
+	u32 mod_capacity = detected_ram - 512UL;
 	u8 used_samples = 0;
 	u32 sample_bytes = 0;
 	for(u8 i=0; i<MAX_SAMPLES; i++){//scan sample headers to determine total file size
@@ -627,12 +660,17 @@ u8 PlayMOD(u8 reload){
 		SpiRamSeqReadStart((u8)(soff >> 16), (u16)(soff & 0xFFFF));
 		u16 lenw = (u16)(SpiRamSeqReadU8() << 8) | SpiRamSeqReadU8();
 		if(lenw)
-		used_samples++;
-		sample_bytes += (u16)(lenw << 1);
-		sample_data_last_byte += (u16)(lenw << 1);
+			used_samples++;
+		u32 sample_length_bytes = (u32)lenw * 2UL;
+		sample_bytes += sample_length_bytes;
+		sample_data_last_byte += sample_length_bytes;
 		SpiRamSeqReadEnd();
-		if(sample_data_last_byte >= detected_ram-512){//last 512 bytes are reserved for the filename of the currently loaded song, current directory, etc.
-			UMPrint(3, cony++, PSTR("ERROR: insufficient memory"));
+		if(sample_data_last_byte > mod_capacity){//last 512 bytes are reserved for the filename of the currently loaded song, current directory, etc.
+			PrintModTooLarge(sample_data_last_byte);
+			goto INIT_FAIL;
+		}
+		if(sample_data_last_byte > mod_file_size){
+			UMPrint(3, cony++, PSTR("ERROR: truncated MOD"));
 			goto INIT_FAIL;
 		}
 	}
@@ -651,22 +689,26 @@ u8 PlayMOD(u8 reload){
 	PrintInt(26, cony, total_sectors, 0);
 	UMPrintChar(23, cony, '/');
 	UMPrint(3, cony, PSTR("Loading sector"));
-	for(u16 i=3; i<total_sectors; i++){//load remaining sectors into SPI RAM
+	for(u16 i=3; !network_loaded && i<total_sectors; i++){//load remaining sectors into SPI RAM
 		PrintInt(22, cony, i+1, 0);
 		if(i & 2) UMPrintChar(19, cony, '.');
 		if(i & 4) UMPrintChar(18, cony, '.');
 		if(i & 8) UMPrintChar(17, cony, '.');
 		else	  UMPrintChar(17, cony, ' ');
 
-		pf_read(as8,512,&br);
-		while(rcv_spi() != 0xFF);//wait for MISO idle
-		u32 base = MOD_BASE + (u32)i * 512UL;
-		SpiRamWriteFrom((u8)(base>>16), (u16)(base&0xffff0), as8, br);
-		SpiRamSeqReadEnd();
-		if(dirty_sectors)
-			dirty_sectors--;
-		else if(reload)//fixed all sectors corrupted by GUI?
-			return 0;
+			res = pf_read(as8,512,&br);
+			while(rcv_spi() != 0xFF);//wait for MISO idle
+			if(res || !br){
+				UMPrint(3, cony++, PSTR("ERROR: SD read failed"));
+				goto INIT_FAIL;
+			}
+			u32 base = MOD_BASE + (u32)i * 512UL;
+			SpiRamWriteFrom((u8)(base>>16), (u16)(base&0xffff0), as8, br);
+			SpiRamSeqReadEnd();
+			if(dirty_sectors)
+				dirty_sectors--;
+			else if(reload)//fixed all sectors corrupted by GUI?
+				return 0;
 	}
 	cony++;
 
@@ -719,10 +761,16 @@ u8 PlayMOD(u8 reload){
 	mp.audiospeed	= DEFAULT_AUDIO_SPEED;
 	mp.audiotick	= mp.audiospeed;
 	mp.random	= 1;
+	ResetSongTitleScroll();
+	ResetVisualizer();
 	play_state = PS_LOADED|PS_PLAYING;
 	return 0;
 
 INIT_FAIL:
+	network_loaded=0;
+	song_title_len = 0;
+	song_title[0] = 0;
+	ResetVisualizer();
 	play_state = 0;
 	SpiRamWriteU8((u8)((u32)(detected_ram-64)>>16),(u16)((u32)(detected_ram-64)&0xFFFF),0);//erase previous filename to avoid GUI cancel/reload
 	SetRenderingParameters(33, SCREEN_TILES_V*TILE_HEIGHT);
@@ -752,21 +800,21 @@ int main(){
 		WaitVsync(1);//let fade in finish before we load the skin..
 	}while(DDRC != 255);
 	LoadPreferences();
+	InitVisualizer();
 #if (ENABLE_MIXER == 1)
 	SetMasterVolume(255);
 #endif
 	//WORD	br;
 	FRESULT res;
-	u8 i;
-	for(i=0; i<10 ; i++){
+	for(u8 i=0; i<10 ; i++){
 		res = pf_mount(&fs);
 		if(!res){
 			UMPrint(3,cony++,PSTR("Mounted SD Card"));
-			i = 0;
 			break;
-		}
+		}else if(i < 9)
+			WaitVsync(30);
 	}
-	if(i){
+	if(res){
 		PrintByte(20,cony,res,0);
 		UMPrint(3,cony++,PSTR("ERROR: SD Mount:"));
 		goto MAIN_FAIL;
@@ -791,9 +839,10 @@ int main(){
 		WaitVsync(60);
 	}
 
-	SpiRamWriteStringEntryFlash(0, PSTR("Select File ^"));
 	NextDir(NULL);
-	SpiRamPrintString(4,0,(u32)(detected_ram-512),0,4);
+	// Only this UZE is needed on the SD card; its dependency contains a demo MOD.
+	SpiRamWriteStringEntryFlash(0, PSTR("/UZEMOD.UZE"));
+	PlayMOD(0);
 	SetRenderingParameters(33,24);
 
 	sprites[0].tileIndex = TILE_CURSOR;
@@ -896,6 +945,9 @@ static void UpdateCursor(u8 ylimit){
 	InputDeviceHandler();
 	oldpad = pad;
 	pad = ReadJoypad(0);
+	u16 pad2 = ReadJoypad(1);
+	if(pad2 & MOUSE_SIGNATURE)
+		pad |= pad2 & (BTN_MOUSE_LEFT|BTN_MOUSE_RIGHT);
 	u8 speed;
 	if(pad & BTN_SR)
 		speed = 1;
@@ -931,35 +983,30 @@ static void UpdateCursor(u8 ylimit){
 		if(!(p & MOUSE_SIGNATURE))
 			continue;
 
-		u8 xsign,ysign;
-		u16 deltax,deltay;
-		if(i == 0){
-			deltax = (joypad1_status_hi & 0b0000000001111111);
-			deltay = (joypad1_status_hi & 0b0111111100000000)>>8;
-			xsign = (joypad1_status_hi & 0b1000000000000000)?1:0;
-			ysign = (joypad1_status_hi & 0b0000000010000000)?1:0;
-		}else{
-			deltax = (joypad2_status_hi & 0b0000000001111111);
-			deltay = (joypad2_status_hi & 0b0111111100000000)>>8;
-			xsign = (joypad2_status_hi & 0b1000000000000000)?1:0;
-			ysign = (joypad2_status_hi & 0b0000000010000000)?1:0;
-		}
-		if(xsign){//right mouse movement
+		u16 motion = (i == 0) ? joypad1_status_hi : joypad2_status_hi;
+		s16 deltax = motion & 0x007f;
+		s16 deltay = (motion >> 8) & 0x007f;
+		if(motion & 0x0080)
 			deltax = -deltax;
-			(u16)(deltax += sprites[0].x);
-			(u16)(sprites[0].x = (deltax < 0)?0:deltax);
-		}else{//left mouse movement
-			(u16)(deltax += sprites[0].x);
-			(u16)(sprites[0].x = (deltax > (SCREEN_TILES_H*TILE_WIDTH)-8)?(SCREEN_TILES_H*TILE_WIDTH)-8:deltax);
-		}
-		if(ysign){//up mouse movement
+		if(motion & 0x8000)
 			deltay = -deltay;
-			(u16)(deltay += sprites[0].y);
-			(u16)(sprites[0].y = (deltay < 0)?0:deltay);
-		}else{//down mouse movement
-			(u16)(deltay += sprites[0].y);
-			(u16)(sprites[0].y = (deltay > ylimit-4)?(ylimit-4):deltay);
-		}
+
+		s16 mousex = (s16)sprites[0].x + deltax;
+		s16 mousey = (s16)sprites[0].y + deltay;
+		const s16 mousexmax = (SCREEN_TILES_H*TILE_WIDTH)-8;
+		const s16 mouseymax = ylimit-4;
+
+		if(mousex < 0)
+			mousex = 0;
+		else if(mousex > mousexmax)
+			mousex = mousexmax;
+		if(mousey < 0)
+			mousey = 0;
+		else if(mousey > mouseymax)
+			mousey = mouseymax;
+
+		sprites[0].x = (u8)mousex;
+		sprites[0].y = (u8)mousey;
 	}
 }
 
@@ -982,7 +1029,7 @@ static void PlayerInterface(){
 	if(lastbtn != 255){
 		u8 moff = 2+(lastbtn*2);
 		u8 xoff = (CONT_BAR_X/8)+(lastbtn*(CONT_BTN_W/8));
-		if((pad & BTN_Y)){//still holding?	
+		if(pad & (BTN_Y|BTN_MOUSE_LEFT)){//still holding?
 			SetTile(xoff+0,(CONT_BAR_Y/8)+0,pgm_read_byte(&pressed_map[moff++]));
 			SetTile(xoff+1,(CONT_BAR_Y/8)+0,pgm_read_byte(&pressed_map[moff]));
 			moff += (CONT_BAR_W/TILE_WIDTH)-1;
@@ -1139,22 +1186,6 @@ static void UMPrintRam(u8 x, u8 y, char *s){
 }
 
 
-static void PrintSongTitle(u8 x, u8 y, u8 len){
-	SpiRamSeqReadStart((u8)(MOD_BASE >> 16), (u16)(MOD_BASE & 0xFFFF));
-	u8 i=0;
-	for(i=0; i<len; i++){
-		u8 c = SpiRamSeqReadU8();
-		if(c == 0)
-			break;
-		UMPrintChar(x + i, y, c);
-	}
-	SpiRamSeqReadEnd();
-	for(; i<len; i++){
-		SetTile(x+i,y,0);
-	}
-}
-
-
 static u8 IsRootDir(){
 	u32 base = (u32)(detected_ram-512)+1;//assumes first current dir character is always '/'
 	u8 c = SpiRamReadU8((u8)(base>>16),(u16)(base&0xFFFF));
@@ -1206,48 +1237,45 @@ static u8 LoadDirData(u8 entry, u8 root){
 	total_files = 0;
 	u8 *as8 = (u8 *)accum_span;
 
-	SpiRamReadInto(0,0,as8,64);//save last loaded song, if any
-	u32 base = (u32)(detected_ram-64);
-	SpiRamWriteFrom((u8)(base>>16),(u16)(base&0xFFFF),as8,64);
-
-	base = (u32)(entry*32UL);
+	// PlayMOD keeps the selected filename in the reserved top-of-RAM slot.
+	// Address zero contains the MOD header until the browser overwrites it.
+	u32 base = (u32)(entry*32UL);
 	SpiRamReadInto((u8)(base>>16),(u16)(base&0xFFFF),as8,32);//load selected filename from GUI
 	base = (u32)(detected_ram-512);
 	SpiRamReadInto((u8)(base>>16),(u16)(base&0xFFFF),as8,256);//load current directory
 	FRESULT res;
 	FILINFO fno;
 	DIR dir;
-	res = pf_opendir(&dir, (char *)as8);
-	if(res == FR_OK){
-		while(1){
-			res = pf_readdir(&dir, &fno);
-			if(res != FR_OK || fno.fname[0] == 0)
-				break;
+	while(pf_opendir(&dir, (char *)as8));
 
-			if((fno.fattrib & AM_DIR)){//directory?
-				SpiRamWriteStringEntry((u32)(total_files*32), '/', fno.fname);
-				total_files++;
-			}else{//file, make sure it's a mod
-				u8 valid = 0;
-				for(u8 i=0; i<13-3; i++){
-					if(fno.fname[i+0] == 0)
-						break;
-					if((fno.fname[i+0] == '.') && (fno.fname[i+1] == 'M') && (fno.fname[i+2] == 'O') && (fno.fname[i+3] == 'D')){
-						valid = 1;
-						break;
-					}
-				}
-				if(valid){
-					SpiRamWriteStringEntry((u32)(total_files*32), 0, fno.fname);
-					total_files++;
+	while(1){
+		while(pf_readdir(&dir, &fno));
+
+		if(fno.fname[0] == 0)
+			break;
+
+		if((fno.fattrib & AM_DIR)){//directory?
+			SpiRamWriteStringEntry((u32)(total_files*32), '/', fno.fname);
+			total_files++;
+		}else{//file, make sure it's a mod
+			u8 valid = 0;
+			for(u8 i=0; i<13-3; i++){
+				if(fno.fname[i+0] == 0)
+					break;
+				if((fno.fname[i+0] == '.') && (fno.fname[i+1] == 'M') && (fno.fname[i+2] == 'O') && (fno.fname[i+3] == 'D')){
+					valid = 1;
+					break;
 				}
 			}
+			if(valid){
+				SpiRamWriteStringEntry((u32)(total_files*32), 0, fno.fname);
+				total_files++;
+			}
 		}
-		dirty_sectors = 1+((total_files*64)/512);
-		return 0;
 	}
+
 	dirty_sectors = 1+((total_files*64)/512);
-	return res;
+	return 0;
 }
 
 
@@ -1331,7 +1359,7 @@ static u8 ButtonHit(u8 x, u8 y, u8 w, u8 h){
 
 static void SpiRamCopyStringNoBuffer(u32 dst, u32 src, u8 max){
 	while(max--){
-		char c = SpiRamReadU8(0, (u16)(src&0xFFFF));
+		char c = SpiRamReadU8((u8)(src >> 16), (u16)(src&0xFFFF));
 		SpiRamWriteU8((u8)(dst>>16), (u16)(dst&0xFFFF), c);
 		if(!c)
 			return;
@@ -1339,7 +1367,7 @@ static void SpiRamCopyStringNoBuffer(u32 dst, u32 src, u8 max){
 		dst++;
 	}
 	dst--;
-	SpiRamWriteU8(0, (u16)(dst&0xFFFF),'\0');
+	SpiRamWriteU8((u8)(dst >> 16), (u16)(dst&0xFFFF),'\0');
 }
 
 
@@ -1350,7 +1378,7 @@ static void FileSelectWindow(){
 	//for(u16 i=64; i<VRAM_SIZE; i++)
 	//	vram[i] = RAM_TILES_COUNT;
 
-	u8 layer = 1;
+	u8 layer = 0;
 	u8 loaded_dir = 0;
 	u8 notroot = 0;
 	u16 foff = 0;
@@ -1387,6 +1415,7 @@ static void FileSelectWindow(){
 				}
 			}
 		}else if(layer == 1){//SD load
+            network_loaded=0;
 			u8 *as8 = (u8 *)accum_span;
 			DrawWindow(4,2,22,SCREEN_TILES_V-3,PSTR("Select File"),PSTR("Cancel"),NULL);//was -6
 			u8 fline = 0;
@@ -1426,30 +1455,23 @@ static void FileSelectWindow(){
 					SpiRamReadInto((u8)(fbase>>16), (u16)(fbase&0xFFFF), as8, 32);
 					if(as8[0] != '/'){//not a directory?
 						FRESULT res;
-						for(u8 i=0; i<3; i++){
-							res =	pf_open((char *)as8);
-							if(!res){
-								pf_lseek(0);
+						while(pf_open((char *)as8));
+						while(pf_lseek(0));
+
+						WORD br;
+						while(pf_read(as8,20,&br));
+						while(rcv_spi() != 0xFF);//wait for MISO idle
+						as8[20] = 0;//terminate string
+						UMPrint(0,1,PSTR("Title:"));
+						UMPrintRam(7,1,(char *)as8);
+						u8 slen = 0;
+						for(u8 i=0; i<20; i++){
+							if(as8[i] == 0)
 								break;
-							}
-							WaitVsync(30);
+							slen++;
 						}
-						if(!res){
-							WORD br;
-							pf_read(as8,20,&br);
-							as8[20] = 0;//terminate string
-							while(rcv_spi() != 0xFF);//wait for MISO idle
-							UMPrint(0,1,PSTR("Title:"));
-							UMPrintRam(7,1,(char *)as8);
-							u8 slen = 0;
-							for(u8 i=0; i<20; i++){
-								if(as8[i] == 0)
-									break;
-								slen++;
-							}
-							for(u8 i=slen+7; i<20+7; i++)
-								SetTile(i, 1, 0);
-						}
+						for(u8 i=slen+7; i<20+7; i++)
+							SetTile(i, 1, 0);
 					}else{
 						UMPrint(0,1,PSTR("(Directory)"));
 						for(u8 i=11; i<7+20; i++)
@@ -1464,7 +1486,8 @@ static void FileSelectWindow(){
 					//SpiRamCopyStringNoBuffer(0, (u32)(detected_ram-64), 64);//restore previously playing filename, if any
 					//if(SpiRamReadU8(0,0) != 0)
 					//	PlayMOD(1);//force quick reload since lower memory is corrupted by GUI strings...
-					PlayMOD(0);//HACK must fix any memory corrupted by file name data...
+					SpiRamCopyStringNoBuffer(0, detected_ram - 64UL, 32);
+					if(SpiRamReadU8(0, 0)) PlayMOD(0);
 					goto FILE_SELECT_END;
 				}else if(ButtonHit(26,2,1,1)){//up scroll
 					if(foff < 10)
@@ -1487,6 +1510,7 @@ static void FileSelectWindow(){
 								SpiRamWriteU8(0,0,0);//erase title string, since now we don't have anything loaded now..
 								ClearVram();
 								loaded_dir = 0;
+								continue;
 							}
 						}
 						goto FILE_SELECT_END;
@@ -1499,13 +1523,18 @@ static void FileSelectWindow(){
 				}
 			}
 		}else{//network load
-			break;
+            if(NetworkBrowser())PlayMOD(0);
+            else if(network_image_dirty){
+                // An interrupted download may have overwritten the old MOD.
+                SpiRamCopyStringNoBuffer(0,detected_ram-64UL,32);
+                if(SpiRamReadU8(0,0))PlayMOD(0);
+            }
+            goto FILE_SELECT_END;
 		}
 	}
 FILE_SELECT_END:
-	SpiRamCopyStringNoBuffer((u32)(detected_ram-64), 0, 64);//save currently playing file
 	play_state &= ~PS_DRAWN;
-	PrintSongTitle((CONT_BAR_X/8),(CONT_BAR_Y/8)+2,20);
+	PrintSongTitle((CONT_BAR_X/8),(CONT_BAR_Y/8)+2,SONG_TITLE_VISIBLE_CHARS);
 	if(sprites[0].y > 20)
 		sprites[0].y = 18;
 	WaitVsync(1);
