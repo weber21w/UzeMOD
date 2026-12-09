@@ -156,7 +156,6 @@ static u8 PlayMOD(u8 reload);
 static void Intro();
 static void UpdateCursor(u8 ylimit);
 static void PlayerInterface();
-static void InputDeviceHandler();
 static void UMPrint(u8 x, u8 y, const char *s);
 static void UMPrintRam(u8 x, u8 y, char *s);
 static void UMPrintChar(u8 x, u8 y, char c);
