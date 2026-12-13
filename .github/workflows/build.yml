@@ -1,0 +1,120 @@
+name: Build UzeMOD
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: uzemod-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  UZEBOX_COMMIT: 0d8af44811514105144bc61417394fdc4d13cdef
+
+jobs:
+  build:
+    name: Build and validate single UZE
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      sha256: ${{ steps.package.outputs.sha256 }}
+    steps:
+      - name: Check out player
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: player
+          persist-credentials: false
+
+      - name: Check out pinned upstream kernel and tools
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: Uzebox/uzebox
+          ref: ${{ env.UZEBOX_COMMIT }}
+          path: uzebox
+          persist-credentials: false
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends gcc-avr avr-libc binutils-avr build-essential python3
+
+      - name: Build and check package
+        id: package
+        run: |
+          test "$(git -C uzebox rev-parse HEAD)" = "$UZEBOX_COMMIT"
+          bash player/.github/scripts/build.sh "$GITHUB_WORKSPACE/uzebox"
+          digest=$(sha256sum player/dist/UzeMOD.uze | cut -d ' ' -f 1)
+          printf 'sha256=%s\n' "$digest" >> "$GITHUB_OUTPUT"
+          {
+            printf 'Built player commit `%s` with unmodified Uzebox `%s`.\n\n' "$GITHUB_SHA" "$UZEBOX_COMMIT"
+            printf 'Package checks, flash/RAM limits and host sanitizer checks passed.\n\n'
+            printf 'Only **UzeMOD.uze** is needed; bundled music is embedded.\n\n'
+            printf 'SHA-256: `%s`\n' "$digest"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload UZE download
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: player/dist/UzeMOD.uze
+          archive: false
+          if-no-files-found: error
+          retention-days: 90
+
+  development:
+    name: Update development download
+    needs: build
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - name: Download tested UZE
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: UzeMOD.uze
+          path: dist
+
+      - name: Publish latest successful main build
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          SOURCE_SHA: ${{ github.sha }}
+          EXPECTED_SHA256: ${{ needs.build.outputs.sha256 }}
+        run: |
+          printf '%s  dist/UzeMOD.uze\n' "$EXPECTED_SHA256" | sha256sum --check
+          current_main=$(gh api "repos/$GH_REPO/git/ref/heads/main" --jq '.object.sha')
+          if [ "$current_main" != "$SOURCE_SHA" ]; then
+            printf 'Main advanced during this build; its artifact remains available in this run.\n' >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          notes="$RUNNER_TEMP/development-notes.md"
+          {
+            printf 'Latest successful automatic build of `main`.\n\n'
+            printf 'Download **UzeMOD.uze**, copy it to the SD root as **UZEMOD.UZE**, and launch it. The padded UZE contains the complete bundled music payload; no separate data files are required.\n\n'
+            printf 'Source: [%s](https://github.com/%s/commit/%s)\n\n' "$SOURCE_SHA" "$GH_REPO" "$SOURCE_SHA"
+            printf 'Unmodified Uzebox kernel and native tools: `%s`.\n\n' "$UZEBOX_COMMIT"
+            printf 'SHA-256: `%s`\n' "$EXPECTED_SHA256"
+          } > "$notes"
+
+          if gh api "repos/$GH_REPO/git/ref/tags/development" > /dev/null 2>&1; then
+            gh api --method PATCH "repos/$GH_REPO/git/refs/tags/development" -f sha="$SOURCE_SHA" -F force=true
+          else
+            gh api --method POST "repos/$GH_REPO/git/refs" -f ref=refs/tags/development -f sha="$SOURCE_SHA"
+          fi
+          if gh release view development > /dev/null 2>&1; then
+            gh release upload development dist/UzeMOD.uze --clobber
+            gh release edit development --target "$SOURCE_SHA" --title 'Latest development build' --notes-file "$notes" --prerelease --latest=false
+          else
+            gh release create development dist/UzeMOD.uze --verify-tag --target "$SOURCE_SHA" --title 'Latest development build' --notes-file "$notes" --prerelease --latest=false
+          fi
+          digest=$(gh api "repos/$GH_REPO/releases/tags/development" --jq '.assets[] | select(.name == "UzeMOD.uze") | .digest')
+          test "$digest" = "sha256:$EXPECTED_SHA256"
+          printf '[Download the development UZE](https://github.com/%s/releases/download/development/UzeMOD.uze)\n' "$GH_REPO" >> "$GITHUB_STEP_SUMMARY"

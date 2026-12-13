@@ -23,6 +23,24 @@ The Makefile enables `NO_CHANNELS=1` and links the player-owned audio backend. T
 
 Copy **only `default/UzeMOD.uze` to the SD root as `UZEMOD.UZE`**. Its `DREAMOFF.MOD` payload is appended through packrom's `dependency=` support. The original MOD is a build input and is not copied separately to the card. Additional user MODs may be selected through the SD browser, or downloaded over Uzenet.
 
+## Automatic GitHub builds
+
+Every branch push and pull request builds and validates a padded `UzeMOD.uze`.
+Download its single-file artifact from the [GitHub Actions run](https://github.com/weber21w/UzeMOD/actions/workflows/build.yml).
+The workflow can also be started manually from that page.
+
+Successful `main` builds update the public [Development build](https://github.com/weber21w/UzeMOD/releases/tag/development):
+[download UzeMOD.uze](https://github.com/weber21w/UzeMOD/releases/download/development/UzeMOD.uze).
+This rolling prerelease contains the latest successful `main` build. Versioned
+stable releases remain available separately. Copy only the downloaded UZE to
+the SD root as `UZEMOD.UZE`; its bundled music is already embedded.
+
+CI builds the unmodified kernel and native packaging tools from upstream commit
+`0d8af44811514105144bc61417394fdc4d13cdef`, checks flash/RAM limits, runs the host
+sanitizer checks, and verifies the program CRC, padding and exact embedded MOD.
+To reproduce it with the AVR toolchain, C++ compiler and Python installed, run
+`bash .github/scripts/build.sh /path/to/uzebox` with that upstream checkout.
+
 ## Network browser
 
 Configure saved Wi-Fi, account and TLS settings with UNTool. Choose **Open → Network (R)** to mount `/music/mod`; access is determined by the server's export policy. Transfers run with audio silent and load directly into SPI RAM.
