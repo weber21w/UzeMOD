@@ -38,7 +38,8 @@ the SD root as `UZEMOD.UZE`; its bundled music is already embedded.
 CI builds the unmodified kernel and native packaging tools from upstream commit
 `0d8af44811514105144bc61417394fdc4d13cdef`, checks flash/RAM limits, runs the host
 sanitizer checks, and verifies the program CRC, padding and exact embedded MOD.
-To reproduce it with the AVR toolchain, C++ compiler and Python installed, run
+The build uses Ubuntu 22.04's AVR GCC 5.4.0, matching the compiler verified in emulation.
+To reproduce it with that AVR toolchain, a C++ compiler and Python installed, run
 `bash .github/scripts/build.sh /path/to/uzebox` with that upstream checkout.
 
 ## Network browser

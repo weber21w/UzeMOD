@@ -19,7 +19,8 @@ env:
 jobs:
   build:
     name: Build and validate single UZE
-    runs-on: ubuntu-24.04
+    # Match the AVR compiler used to verify playback; newer GCC needs separate validation.
+    runs-on: ubuntu-22.04
     timeout-minutes: 15
     outputs:
       sha256: ${{ steps.package.outputs.sha256 }}
@@ -42,6 +43,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install --yes --no-install-recommends gcc-avr avr-libc binutils-avr build-essential python3
+          avr-gcc --version
+          test "$(avr-gcc -dumpversion)" = 5.4.0
 
       - name: Build and check package
         id: package
